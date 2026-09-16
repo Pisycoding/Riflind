@@ -1,0 +1,51 @@
+# requirements.txt
+# Sheet2MIDI — зависимости проекта
+#
+# Установка:
+#   Windows: pip install -r requirements.txt
+#   macOS:   ./install_macos.sh
+#
+# Рекомендуется устанавливать в виртуальном окружении:
+#   python3.10 -m venv venv
+#   source venv/bin/activate   # Windows: venv\Scripts\activate
+#   pip install -r requirements.txt
+
+# --- GUI ---
+PyQt6>=6.7.1,<7
+
+# --- Обработка изображений ---
+opencv-python>=4.10.0.84,<6
+numpy>=1.26.4,<3
+pypdfium2==5.13.0
+
+# --- OMR-движок ---
+# По умолчанию oemer использует onnxruntime для инференса — Java и
+# TensorFlow НЕ требуются. TensorFlow нужен только опционально, если
+# захочется явно запускать инференс через флаг --use-tf.
+# В метаданных oemer 0.1.8 пакет onnxruntime-gpu ошибочно указан для всех ОС.
+# Поэтому обычную установку oemer оставляем только для Windows. На macOS
+# install_macos.sh ставит oemer без этой ошибочной зависимости и использует
+# CPU-сборку onnxruntime ниже.
+oemer==0.1.8; platform_system == "Windows" and python_version < "3.13"
+# Новые версии onnxruntime (например, 1.30) отклоняют модель oemer 0.1.8
+# при загрузке с ошибкой ConvTranspose/negative pads.
+# GPU-сборка предназначена для Windows. На macOS/Linux используем CPU-сборку.
+onnxruntime-gpu==1.18.1; platform_system == "Windows" and python_version < "3.13"
+onnxruntime==1.18.1; platform_system != "Windows" and python_version < "3.13"
+
+# Явно перечислены зависимости oemer, чтобы macOS-установка с --no-deps была
+# полной. На Windows эти строки совместимы с обычной установкой oemer.
+matplotlib>=3.7
+pillow>=10
+scipy>=1.10
+scikit-learn>=1.2
+types-Pillow
+types-tensorflow
+typing-extensions
+
+# --- MusicXML / MIDI ---
+music21==10.5.0
+mido==1.3.3
+
+# --- Опционально: если нужен TensorFlow-инференс вместо onnxruntime ---
+# pip install oemer[tf]
