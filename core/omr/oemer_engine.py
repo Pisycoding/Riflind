@@ -25,6 +25,7 @@ Java и TensorFlow НЕ требуются для базовой установ�
 from __future__ import annotations
 
 import logging
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -75,7 +76,7 @@ class OemerEngine(BaseOMREngine):
         Raises:
             OMREngineNotAvailableError: Если пакет не установлен.
         """
-        if self._executable() is None:
+        if self._executable() is None and not self._bundled_oemer_available():
             raise OMREngineNotAvailableError(
                 "Утилита 'oemer' не найдена в PATH.\n"
                 "Установите её командой:\n"
@@ -198,6 +199,9 @@ class OemerEngine(BaseOMREngine):
     @staticmethod
     def _executable() -> str | None:
         """Ищет oemer в том же Python-окружении, что и приложение."""
+        if getattr(sys, "frozen", False):
+            return sys.executable if OemerEngine._bundled_oemer_available() else None
+
         script = Path(sys.executable).with_name(
             "oemer.exe" if os.name == "nt" else "oemer"
         )
@@ -208,9 +212,19 @@ class OemerEngine(BaseOMREngine):
     @staticmethod
     def _command(executable: str) -> list[str]:
         """Выбирает платформенный способ запуска, не меняя Windows-путь."""
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "--oemer-cli"]
         if sys.platform == "darwin":
             return [sys.executable, "-m", "core.omr.oemer_cli"]
         return [executable]
+
+    @staticmethod
+    def _bundled_oemer_available() -> bool:
+        """Проверяет наличие встроенного пакета в автономной сборке."""
+        return bool(
+            getattr(sys, "frozen", False)
+            and importlib.util.find_spec("oemer") is not None
+        )
 
     @staticmethod
     def _cli_path(path: Path) -> str:

@@ -6,3 +6,5 @@ __pycache__/
 .idea/
 .local-tools/
 tmp/
+build/
+dist/
