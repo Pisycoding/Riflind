@@ -1,8 +1,46 @@
-"""Simple checks that flag likely recognition mistakes in a score."""
+"""Checks and conservative repairs for likely OMR recognition mistakes."""
 
 from __future__ import annotations
 
-from music21 import clef, stream
+from dataclasses import dataclass
+
+from music21 import clef, note, stream
+
+
+@dataclass(frozen=True)
+class MeasureDurationIssue:
+    """A measure whose recognized duration disagrees with its time signature."""
+
+    part_number: int
+    measure_number: int
+    actual: float
+    expected: float
+
+    @property
+    def missing(self) -> float:
+        return self.expected - self.actual
+
+
+def measure_duration_issues(score: stream.Score) -> list[MeasureDurationIssue]:
+    """Return precise duration mismatches instead of only a summary string."""
+    issues: list[MeasureDurationIssue] = []
+    for part_number, part in enumerate(score.parts, 1):
+        for measure in part.getElementsByClass(stream.Measure):
+            expected = measure.barDuration
+            if expected is None or measure.number is None:
+                continue
+            actual_length = float(measure.duration.quarterLength)
+            expected_length = float(expected.quarterLength)
+            if abs(actual_length - expected_length) > 0.125:
+                issues.append(
+                    MeasureDurationIssue(
+                        part_number=part_number,
+                        measure_number=int(measure.number),
+                        actual=actual_length,
+                        expected=expected_length,
+                    )
+                )
+    return issues
 
 
 def measure_duration_warning(score: stream.Score) -> str | None:
@@ -11,22 +49,130 @@ def measure_duration_warning(score: stream.Score) -> str | None:
     This is a review hint, not a correctness verdict: pickups, cadenzas and
     intentionally irregular bars can also trigger it.
     """
-    affected: set[int] = set()
-    for part in score.parts:
-        for measure in part.getElementsByClass(stream.Measure):
+    issues = measure_duration_issues(score)
+    if not issues:
+        return None
+    examples = ", ".join(
+        f"{issue.measure_number} (партия {issue.part_number}, "
+        f"{issue.actual:g}/{issue.expected:g} долей)"
+        for issue in issues[:6]
+    )
+    return (
+        f"В {len(issues)} местах длительность не совпадает с размером "
+        f"(например, {examples}). Проверьте эти места в нотном редакторе."
+    )
+
+
+def repair_incomplete_internal_measures(score: stream.Score) -> str | None:
+    """Pad underfilled internal measures with invisible rests.
+
+    OMR sometimes drops one voice or a note group.  The missing notes cannot be
+    reconstructed safely without a reference score, but an invisible rest keeps
+    the following measures aligned in MIDI instead of letting the performance
+    drift early.  First and last measures are deliberately skipped because they
+    can be legitimate pickups or shortened endings.
+    """
+    repaired: list[tuple[int, int]] = []
+    for part_number, part in enumerate(score.parts, 1):
+        measures = list(part.getElementsByClass(stream.Measure))
+        for measure in measures[1:-1]:
             expected = measure.barDuration
             if expected is None or measure.number is None:
                 continue
-            if abs(float(measure.duration.quarterLength - expected.quarterLength)) > 0.125:
-                affected.add(measure.number)
+            actual = float(measure.duration.quarterLength)
+            expected_length = float(expected.quarterLength)
+            deficit = expected_length - actual
+            if deficit <= 0.125:
+                continue
 
-    if not affected:
+            padding = note.Rest(quarterLength=deficit)
+            padding.style.hideObjectOnPrint = True
+            measure.insert(actual, padding)
+            repaired.append((part_number, int(measure.number)))
+
+    if not repaired:
         return None
-    examples = ", ".join(map(str, sorted(affected)[:6]))
-    return (
-        f"В {len(affected)} тактах длительность не совпадает с размером "
-        f"(например, {examples}). Проверьте эти места в нотном редакторе."
+    examples = ", ".join(
+        f"{measure_number} (партия {part_number})"
+        for part_number, measure_number in repaired[:8]
     )
+    return (
+        f"Автоматически выровнено {len(repaired)} неполных тактов "
+        f"скрытыми паузами: {examples}. Ритм следующих тактов сохранён, "
+        "но в этих местах OMR мог пропустить ноты — их нужно сверить с оригиналом."
+    )
+
+
+def repair_mixed_treble_octave_clefs(score: stream.Score) -> str | None:
+    """Replace likely false Treble8vb clefs in otherwise treble-clef parts.
+
+    A real octave-down treble clef normally remains consistent for the part.
+    One or two such clefs mixed into a part dominated by ordinary treble clefs
+    are a common OMR error and transpose the following passage by an octave.
+    """
+    repaired: list[tuple[int, int, int]] = []
+    for part_number, part in enumerate(score.parts, 1):
+        measures = list(part.getElementsByClass(stream.Measure))
+        explicit: list[tuple[int, stream.Measure, clef.Clef]] = []
+        for measure_index, measure in enumerate(measures):
+            for mark in measure.getElementsByClass(clef.Clef):
+                explicit.append((measure_index, measure, mark))
+
+        ordinary_count = sum(
+            type(mark) is clef.TrebleClef for _, _, mark in explicit
+        )
+        octave_marks = [
+            (explicit_index, measure_index, measure, mark)
+            for explicit_index, (measure_index, measure, mark) in enumerate(explicit)
+            if isinstance(mark, clef.Treble8vbClef)
+        ]
+        if ordinary_count < 2 or not octave_marks or len(octave_marks) > 2:
+            continue
+
+        for explicit_index, measure_index, measure, mark in octave_marks:
+            next_measure_index = (
+                explicit[explicit_index + 1][0]
+                if explicit_index + 1 < len(explicit)
+                else len(measures)
+            )
+            affected_measures = measures[measure_index:next_measure_index]
+            transposed_notes = 0
+            for affected_measure in affected_measures:
+                for event in affected_measure.recurse().notes:
+                    event.transpose(12, inPlace=True)
+                    transposed_notes += 1
+
+            offset = mark.offset
+            measure.remove(mark)
+            measure.insert(offset, clef.TrebleClef())
+            if measure.number is not None:
+                repaired.append(
+                    (part_number, int(measure.number), transposed_notes)
+                )
+
+    if not repaired:
+        return None
+    examples = ", ".join(
+        f"с такта {measure_number} (партия {part_number}, нот: {note_count})"
+        for part_number, measure_number, note_count in repaired
+    )
+    return (
+        "Исправлены подозрительные скрипичные ключи на октаву ниже и "
+        f"высота соответствующих нот: {examples}. Эти фрагменты всё равно "
+        "стоит сверить с оригиналом."
+    )
+
+
+def repair_obvious_omr_errors(score: stream.Score) -> list[str]:
+    """Apply only repairs that do not invent pitches or delete sounding notes."""
+    return [
+        message
+        for message in (
+            repair_mixed_treble_octave_clefs(score),
+            repair_incomplete_internal_measures(score),
+        )
+        if message
+    ]
 
 
 def mixed_treble_clef_warning(score: stream.Score) -> str | None:

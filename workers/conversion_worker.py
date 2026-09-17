@@ -36,6 +36,7 @@ from core.midi.score_merger import ScoreMergeError, merge_scores
 from core.midi.score_quality import (
     measure_duration_warning,
     mixed_treble_clef_warning,
+    repair_obvious_omr_errors,
 )
 from core.midi.musicxml_parser import (
     EmptyScoreError,
@@ -268,20 +269,21 @@ class ConversionWorker(QThread):
         except ScoreMergeError as exc:
             raise ConversionAbortedError(str(exc)) from exc
 
+        repair_warnings = repair_obvious_omr_errors(score)
         quality_warnings = [
             warning for warning in (
                 measure_duration_warning(score),
                 mixed_treble_clef_warning(score),
             ) if warning
         ]
-        warnings[:0] = quality_warnings
+        warnings[:0] = [*repair_warnings, *quality_warnings]
 
         self.stage_changed.emit(ConversionStage.MIDI_EXPORT)
         merged_xml = self.output_dir / f"{self.image_path.stem}.musicxml"
         midi_path = self.output_dir / f"{self.image_path.stem}.mid"
         try:
             saved_path = MidiExporter(self.export_options).export(score, midi_path)
-            score.write("musicxml", fp=str(merged_xml))
+            score.write("musicxml", fp=str(merged_xml), makeNotation=False)
         except Exception as exc:
             raise ConversionAbortedError(
                 f"Не удалось сохранить результат PDF: {exc}"
@@ -339,26 +341,29 @@ class ConversionWorker(QThread):
 
         exporter = MidiExporter(self.export_options)
         midi_path = self.output_dir / f"{self.image_path.stem}.mid"
+        review_xml_path = self.output_dir / f"{self.image_path.stem}.musicxml"
 
         warnings = list(getattr(self, "_last_omr_warnings", []))
+        repair_warnings = repair_obvious_omr_errors(score)
         quality_warnings = [
             warning for warning in (
                 measure_duration_warning(score),
                 mixed_treble_clef_warning(score),
             ) if warning
         ]
-        warnings[:0] = quality_warnings
+        warnings[:0] = [*repair_warnings, *quality_warnings]
 
         try:
             saved_path = exporter.export(score, midi_path)
-        except MidiExportError as exc:
+            score.write("musicxml", fp=str(review_xml_path), makeNotation=False)
+        except (MidiExportError, OSError) as exc:
             raise ConversionAbortedError(
-                f"Не удалось создать MIDI-файл: {exc}"
+                f"Не удалось сохранить исправленный результат: {exc}"
             ) from exc
 
         return ConversionResult(
             midi_path=saved_path,
-            musicxml_path=musicxml_path,
+            musicxml_path=review_xml_path,
             warnings=warnings,
         )
 
