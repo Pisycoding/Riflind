@@ -135,6 +135,23 @@ class MainWindow(QMainWindow):
         self.pdf_page_row.setVisible(False)
         settings_layout.addWidget(self.pdf_page_row)
 
+        self.advanced_toggle = QPushButton("Расширенные настройки ▸")
+        self.advanced_toggle.setObjectName("advancedButton")
+        self.advanced_toggle.setCheckable(True)
+        settings_layout.addWidget(self.advanced_toggle)
+
+        self.advanced_panel = QWidget()
+        advanced_layout = QVBoxLayout(self.advanced_panel)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setSpacing(12)
+
+        self.clean_pdf_checkbox = QCheckBox(
+            "Автоматически убрать поля и заголовки PDF"
+        )
+        self.clean_pdf_checkbox.setChecked(True)
+        self.clean_pdf_checkbox.setVisible(False)
+        advanced_layout.addWidget(self.clean_pdf_checkbox)
+
         engine_row = QHBoxLayout()
         engine_row.addWidget(QLabel("Распознавание нот:"))
         self.engine_combo = QComboBox()
@@ -145,12 +162,23 @@ class MainWindow(QMainWindow):
             self.engine_combo.addItem(self._engine_override.name, "custom")
             self.engine_combo.setEnabled(False)
         engine_row.addWidget(self.engine_combo)
-        settings_layout.addLayout(engine_row)
+        advanced_layout.addLayout(engine_row)
+
+        instrument_row = QHBoxLayout()
+        instrument_row.addWidget(QLabel("Инструмент для проверки:"))
+        self.instrument_combo = QComboBox()
+        self.instrument_combo.addItem("Не указывать", None)
+        self.instrument_combo.addItem("Виолончель", "cello")
+        self.instrument_combo.addItem("Скрипка", "violin")
+        self.instrument_combo.addItem("Флейта", "flute")
+        self.instrument_combo.addItem("Фортепиано", "piano")
+        instrument_row.addWidget(self.instrument_combo)
+        advanced_layout.addLayout(instrument_row)
 
         self.preprocess_checkbox = QCheckBox(
             "Улучшить фото перед распознаванием (тени, шум, наклон)"
         )
-        settings_layout.addWidget(self.preprocess_checkbox)
+        advanced_layout.addWidget(self.preprocess_checkbox)
 
         tempo_row = QHBoxLayout()
         tempo_row.addWidget(QLabel("Темп MIDI, если не распознан (BPM):"))
@@ -159,7 +187,9 @@ class MainWindow(QMainWindow):
         self.tempo_spin.setValue(120)
         tempo_row.addWidget(self.tempo_spin)
         tempo_row.addStretch()
-        settings_layout.addLayout(tempo_row)
+        advanced_layout.addLayout(tempo_row)
+        self.advanced_panel.setVisible(False)
+        settings_layout.addWidget(self.advanced_panel)
         layout.addWidget(settings_card)
 
         self.status_label = QLabel("Готов к работе. Загрузите изображение нот.")
@@ -274,6 +304,14 @@ class MainWindow(QMainWindow):
             }
             QPushButton:hover { background: #F4F6FA; }
             QPushButton:disabled { color: #98A2B3; background: #F2F4F7; }
+            QPushButton#advancedButton {
+                background: transparent; color: #3446A8; border: none;
+                border-radius: 0px; padding: 4px 0px; text-align: left;
+            }
+            QPushButton#advancedButton:hover { color: #1F2D7A; }
+            QPushButton#advancedButton:disabled {
+                background: transparent; color: #98A2B3;
+            }
             QPushButton#primaryButton {
                 background: #5B5CE2; color: white; border: none; font-size: 15px;
             }
@@ -345,6 +383,12 @@ class MainWindow(QMainWindow):
         self.save_musicxml_button.clicked.connect(self._on_save_musicxml_clicked)
         self.open_musicxml_button.clicked.connect(self._on_open_musicxml_clicked)
         self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        self.advanced_toggle.toggled.connect(self._on_advanced_toggled)
+
+    def _on_advanced_toggled(self, expanded: bool) -> None:
+        self.advanced_panel.setVisible(expanded)
+        marker = "▾" if expanded else "▸"
+        self.advanced_toggle.setText(f"Расширенные настройки {marker}")
 
     # ------------------------------------------------------------------ #
     # Обработчики событий DropArea
@@ -360,6 +404,7 @@ class MainWindow(QMainWindow):
             )
             self.pdf_pages_edit.setText("1")
         self.pdf_page_row.setVisible(is_pdf)
+        self.clean_pdf_checkbox.setVisible(is_pdf)
         if is_pdf and self._engine_override is None:
             try:
                 AudiverisEngine().check_availability()
@@ -384,6 +429,11 @@ class MainWindow(QMainWindow):
         self.preprocess_checkbox.setEnabled(
             not uses_pdf_directly and not (self.worker and self.worker.isRunning())
         )
+        self.clean_pdf_checkbox.setEnabled(
+            is_pdf
+            and not uses_pdf_directly
+            and not (self.worker and self.worker.isRunning())
+        )
 
     # ------------------------------------------------------------------ #
     # Запуск конвертации
@@ -407,21 +457,20 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Страницы PDF", str(exc))
                 return
 
-        if self._engine_override is None:
-            self.omr_engine = (
-                AudiverisEngine()
-                if self.engine_combo.currentData() == "audiveris"
-                else OemerEngine()
-            )
-
         # Проверяем доступность движка ДО запуска потока — так пользователь
         # сразу получит понятную инструкцию по установке, а не через
         # 10 секунд ожидания в потоке.
         try:
-            self.omr_engine.check_availability()
+            fallback_message = self._select_available_engine()
         except OMREngineNotAvailableError as exc:
             QMessageBox.critical(self, "OMR-движок недоступен", str(exc))
             return
+        if fallback_message:
+            QMessageBox.information(
+                self,
+                "Используем oemer",
+                fallback_message,
+            )
 
         self._last_result = None
         self._set_ui_busy(True)
@@ -435,6 +484,8 @@ class MainWindow(QMainWindow):
             preprocess_enabled=self.preprocess_checkbox.isChecked(),
             page_numbers=page_numbers,
             export_options=ExportOptions(default_tempo_bpm=self.tempo_spin.value()),
+            clean_pdf_enabled=self.clean_pdf_checkbox.isChecked(),
+            instrument_profile=self.instrument_combo.currentData(),
         )
         self.worker.stage_changed.connect(self._on_stage_changed)
         self.worker.status_changed.connect(self.status_label.setText)
@@ -444,6 +495,44 @@ class MainWindow(QMainWindow):
         self.worker.finished.connect(self._on_worker_finished)
         self.worker.start()
 
+    def _select_available_engine(self) -> str | None:
+        """Select the requested engine, falling back from Audiveris to oemer."""
+        if self._engine_override is not None:
+            self.omr_engine.check_availability()
+            return None
+
+        without_deskew = self.preprocess_checkbox.isChecked()
+        if self.engine_combo.currentData() != "audiveris":
+            self.omr_engine = OemerEngine(without_deskew=without_deskew)
+            self.omr_engine.check_availability()
+            return None
+
+        audiveris = AudiverisEngine()
+        try:
+            audiveris.check_availability()
+        except OMREngineNotAvailableError as audiveris_error:
+            fallback = OemerEngine(without_deskew=without_deskew)
+            try:
+                fallback.check_availability()
+            except OMREngineNotAvailableError as oemer_error:
+                raise OMREngineNotAvailableError(
+                    "Не найдены ни Audiveris, ни oemer.\n\n"
+                    f"Audiveris: {audiveris_error}\n\n"
+                    f"oemer: {oemer_error}"
+                ) from oemer_error
+            self.omr_engine = fallback
+            oemer_index = self.engine_combo.findData("oemer")
+            if oemer_index >= 0:
+                self.engine_combo.setCurrentIndex(oemer_index)
+            return (
+                "Audiveris не установлен, поэтому эта конвертация будет "
+                "выполнена доступным движком oemer. Устанавливать Audiveris "
+                "для продолжения не требуется."
+            )
+
+        self.omr_engine = audiveris
+        return None
+
     def _set_ui_busy(self, busy: bool) -> None:
         self.convert_button.setEnabled(not busy)
         self.convert_button.setVisible(not busy)
@@ -451,9 +540,11 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(busy)
         self.cancel_button.setText("Отменить обработку")
         self.drop_area.setEnabled(not busy)
+        self.advanced_toggle.setEnabled(not busy)
         self.preprocess_checkbox.setEnabled(not busy)
         self.pdf_pages_edit.setEnabled(not busy)
         self.tempo_spin.setEnabled(not busy)
+        self.instrument_combo.setEnabled(not busy)
         if self._engine_override is None:
             self.engine_combo.setEnabled(not busy)
         self._on_engine_changed()

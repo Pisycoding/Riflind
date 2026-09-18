@@ -4,7 +4,30 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from music21 import clef, note, stream
+from music21 import clef, meter, note, stream, tempo
+
+
+@dataclass(frozen=True)
+class InstrumentProfile:
+    """Expected range and naming hints for a selected instrument."""
+
+    label: str
+    lowest_midi: int
+    highest_midi: int
+    name_fragments: tuple[str, ...]
+    monophonic: bool = True
+
+
+INSTRUMENT_PROFILES: dict[str, InstrumentProfile] = {
+    "cello": InstrumentProfile(
+        "виолончели", 36, 84, ("cello", "violoncello", "виолонч")
+    ),
+    "violin": InstrumentProfile("скрипки", 55, 100, ("violin", "скрип")),
+    "flute": InstrumentProfile("флейты", 60, 98, ("flute", "флейт")),
+    "piano": InstrumentProfile(
+        "фортепиано", 21, 108, ("piano", "фортепиано"), False
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -19,6 +42,138 @@ class MeasureDurationIssue:
     @property
     def missing(self) -> float:
         return self.expected - self.actual
+
+
+def missing_time_signature_warning(score: stream.Score) -> str | None:
+    """Warn when OMR produced no explicit meter anywhere in the score."""
+    signatures = list(score.recurse().getElementsByClass(meter.TimeSignature))
+    if signatures:
+        return None
+    return (
+        "Размер не распознан. MIDI может получить неверные границы тактов; "
+        "задайте размер при проверке MusicXML."
+    )
+
+
+def missing_tempo_warning(score: stream.Score) -> str | None:
+    """Warn before MidiExporter inserts its playback fallback tempo."""
+    marks = list(score.recurse().getElementsByClass(tempo.MetronomeMark))
+    if marks:
+        return None
+    return (
+        "Темп не распознан. Для MIDI будет использовано значение из поля "
+        "«Темп MIDI»."
+    )
+
+
+def instrument_name_warning(
+    score: stream.Score, profile_key: str | None
+) -> str | None:
+    """Flag an OMR instrument label that conflicts with the user selection."""
+    profile = INSTRUMENT_PROFILES.get(profile_key or "")
+    if profile is None:
+        return None
+    names = [
+        str(part.partName).casefold()
+        for part in score.parts
+        if part.partName
+    ]
+    if not names or any(
+        fragment in name
+        for name in names
+        for fragment in profile.name_fragments
+    ):
+        return None
+    recognized = ", ".join(sorted(set(names)))
+    return (
+        f"Выбран профиль {profile.label}, но OMR назвал партию «{recognized}». "
+        "Проверьте инструмент и ключ."
+    )
+
+
+def instrument_range_warning(
+    score: stream.Score, profile_key: str | None
+) -> str | None:
+    """Report notes outside the conservative range of a selected instrument."""
+    profile = INSTRUMENT_PROFILES.get(profile_key or "")
+    if profile is None:
+        return None
+
+    outside: list[tuple[str, int | None]] = []
+    for part in score.parts:
+        for event in part.recurse().notes:
+            for pitch in event.pitches:
+                if not profile.lowest_midi <= pitch.midi <= profile.highest_midi:
+                    outside.append((pitch.nameWithOctave, event.measureNumber))
+    if not outside:
+        return None
+    examples = ", ".join(
+        f"{name} (такт {measure})" if measure is not None else name
+        for name, measure in outside[:6]
+    )
+    return (
+        f"Найдено {len(outside)} нот вне ожидаемого диапазона {profile.label} "
+        f"({examples}). Это вероятные ошибки распознавания."
+    )
+
+
+def large_leap_warning(
+    score: stream.Score,
+    profile_key: str | None,
+    threshold_semitones: int = 24,
+) -> str | None:
+    """Flag repeated implausible leaps in a selected monophonic instrument."""
+    profile = INSTRUMENT_PROFILES.get(profile_key or "")
+    if profile is None or not profile.monophonic:
+        return None
+
+    suspicious: list[tuple[str, str, int | None]] = []
+    for part in score.parts:
+        previous: note.Note | None = None
+        for event in part.flatten().notes:
+            if not isinstance(event, note.Note):
+                previous = None
+                continue
+            if previous is not None:
+                distance = abs(event.pitch.midi - previous.pitch.midi)
+                if distance > threshold_semitones:
+                    suspicious.append(
+                        (
+                            previous.pitch.nameWithOctave,
+                            event.pitch.nameWithOctave,
+                            event.measureNumber,
+                        )
+                    )
+            previous = event
+    if not suspicious:
+        return None
+    examples = ", ".join(
+        f"{left}→{right} (такт {measure})"
+        for left, right, measure in suspicious[:5]
+    )
+    return (
+        f"Обнаружено {len(suspicious)} скачков больше двух октав "
+        f"({examples}). Проверьте эти места по оригиналу."
+    )
+
+
+def review_warnings(
+    score: stream.Score, instrument_profile: str | None = None
+) -> list[str]:
+    """Collect non-destructive checks shown after recognition."""
+    return [
+        warning
+        for warning in (
+            measure_duration_warning(score),
+            mixed_treble_clef_warning(score),
+            missing_time_signature_warning(score),
+            missing_tempo_warning(score),
+            instrument_name_warning(score, instrument_profile),
+            instrument_range_warning(score, instrument_profile),
+            large_leap_warning(score, instrument_profile),
+        )
+        if warning
+    ]
 
 
 def measure_duration_issues(score: stream.Score) -> list[MeasureDurationIssue]:

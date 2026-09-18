@@ -2,10 +2,15 @@
 
 import unittest
 
-from music21 import clef, meter, note, stream
+from music21 import clef, instrument, meter, note, stream, tempo
 
 from core.midi.score_quality import (
     measure_duration_issues,
+    instrument_name_warning,
+    instrument_range_warning,
+    large_leap_warning,
+    missing_tempo_warning,
+    missing_time_signature_warning,
     mixed_treble_clef_warning,
     repair_incomplete_internal_measures,
     repair_mixed_treble_octave_clefs,
@@ -13,6 +18,41 @@ from core.midi.score_quality import (
 
 
 class ScoreQualityTests(unittest.TestCase):
+    @staticmethod
+    def _single_part_score(*pitches: str) -> stream.Score:
+        score = stream.Score()
+        part = stream.Part()
+        measure = stream.Measure(number=1)
+        for pitch in pitches:
+            measure.append(note.Note(pitch, quarterLength=1))
+        part.append(measure)
+        score.append(part)
+        return score
+
+    def test_missing_meter_and_tempo_are_flagged(self):
+        score = self._single_part_score("C4")
+        self.assertIsNotNone(missing_time_signature_warning(score))
+        self.assertIsNotNone(missing_tempo_warning(score))
+
+        first_measure = score.parts[0].measure(1)
+        first_measure.timeSignature = meter.TimeSignature("4/4")
+        first_measure.insert(0, tempo.MetronomeMark(number=96))
+        self.assertIsNone(missing_time_signature_warning(score))
+        self.assertIsNone(missing_tempo_warning(score))
+
+    def test_cello_range_and_large_leap_are_flagged(self):
+        score = self._single_part_score("C3", "D7", "D3")
+        self.assertIsNotNone(instrument_range_warning(score, "cello"))
+        self.assertIsNotNone(large_leap_warning(score, "cello"))
+        self.assertIsNone(instrument_range_warning(score, None))
+
+    def test_instrument_name_conflict_is_flagged(self):
+        score = self._single_part_score("C3")
+        score.parts[0].insert(0, instrument.Piano())
+        warning = instrument_name_warning(score, "cello")
+        self.assertIsNotNone(warning)
+        self.assertIn("piano", warning.casefold())
+
     def test_mixed_treble_clefs_are_flagged(self):
         score = stream.Score()
         part = stream.Part()

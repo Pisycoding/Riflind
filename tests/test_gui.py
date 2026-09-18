@@ -11,6 +11,7 @@ from PyQt6.QtGui import QColor, QPalette  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from core.omr.base_engine import OMREngineNotAvailableError  # noqa: E402
+from core.omr.oemer_engine import OemerEngine  # noqa: E402
 from gui.main_window import MainWindow  # noqa: E402
 from workers.conversion_worker import ConversionResult  # noqa: E402
 
@@ -32,6 +33,20 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(self.window.open_musicxml_button.isEnabled())
         self.assertIn("15 минут", self.window.time_hint_label.text())
         self.assertTrue(self.window.cancel_button.isHidden())
+        self.assertIsNone(self.window.instrument_combo.currentData())
+        self.assertTrue(self.window.clean_pdf_checkbox.isChecked())
+        self.assertTrue(self.window.advanced_panel.isHidden())
+
+    def test_advanced_settings_can_be_expanded(self):
+        self.window.advanced_toggle.setChecked(True)
+
+        self.assertFalse(self.window.advanced_panel.isHidden())
+        self.assertTrue(self.window.advanced_toggle.text().endswith("▾"))
+
+        self.window.advanced_toggle.setChecked(False)
+
+        self.assertTrue(self.window.advanced_panel.isHidden())
+        self.assertTrue(self.window.advanced_toggle.text().endswith("▸"))
 
     def test_pdf_page_range_is_marked_as_inclusive(self):
         self.assertEqual(
@@ -77,6 +92,23 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(worker.was_cancelled)
         self.assertFalse(self.window.cancel_button.isEnabled())
         self.assertEqual(self.window.cancel_button.text(), "Отменяем...")
+
+    def test_missing_audiveris_falls_back_to_oemer(self):
+        audiveris_index = self.window.engine_combo.findData("audiveris")
+        self.window.engine_combo.setCurrentIndex(audiveris_index)
+
+        with (
+            patch(
+                "gui.main_window.AudiverisEngine.check_availability",
+                side_effect=OMREngineNotAvailableError("not installed"),
+            ),
+            patch("gui.main_window.OemerEngine.check_availability"),
+        ):
+            message = self.window._select_available_engine()
+
+        self.assertIsInstance(self.window.omr_engine, OemerEngine)
+        self.assertEqual(self.window.engine_combo.currentData(), "oemer")
+        self.assertIn("не установлен", message)
 
     def test_success_shows_review_flow_and_warning(self):
         result = ConversionResult(

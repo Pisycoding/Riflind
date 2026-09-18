@@ -25,6 +25,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from core.image_processing.music_region import clean_music_region
 from core.image_processing.pdf_pages import PDFPageError, render_pdf_pages
 from core.image_processing.preprocessor import (
     ImagePreprocessingError,
@@ -34,9 +35,8 @@ from core.image_processing.preprocessor import (
 from core.midi.midi_exporter import ExportOptions, MidiExporter, MidiExportError
 from core.midi.score_merger import ScoreMergeError, merge_scores
 from core.midi.score_quality import (
-    measure_duration_warning,
-    mixed_treble_clef_warning,
     repair_obvious_omr_errors,
+    review_warnings,
 )
 from core.midi.musicxml_parser import (
     EmptyScoreError,
@@ -116,6 +116,8 @@ class ConversionWorker(QThread):
         page_numbers: list[int] | None = None,
         preprocess_config: PreprocessConfig | None = None,
         export_options: ExportOptions | None = None,
+        clean_pdf_enabled: bool = True,
+        instrument_profile: str | None = None,
         parent=None,
     ) -> None:
         """
@@ -129,6 +131,10 @@ class ConversionWorker(QThread):
             page_numbers: Номера страниц PDF, начиная с 1.
             preprocess_config: Кастомные параметры OpenCV-обработки.
             export_options: Кастомные параметры MIDI-экспорта (темп и т.д.).
+            clean_pdf_enabled: Автоматически убрать поля и заголовки PDF,
+                если нотные станы обнаружены с достаточной уверенностью.
+            instrument_profile: Ключ профиля диапазона для диагностических
+                предупреждений (например, ``cello``); ``None`` — авто.
             parent: Родительский QObject (стандартный параметр Qt).
         """
         super().__init__(parent)
@@ -139,6 +145,8 @@ class ConversionWorker(QThread):
         self.page_numbers = page_numbers or [1]
         self.preprocess_config = preprocess_config
         self.export_options = export_options
+        self.clean_pdf_enabled = clean_pdf_enabled
+        self.instrument_profile = instrument_profile
 
     def cancel(self) -> None:
         """Просит поток остановиться и завершает активный OMR-процесс."""
@@ -247,10 +255,33 @@ class ConversionWorker(QThread):
         warnings: list[str] = []
         for index, (number, image) in enumerate(zip(self.page_numbers, images), 1):
             self._ensure_not_cancelled()
+            page_input = image
+            if self.clean_pdf_enabled:
+                self.stage_changed.emit(ConversionStage.PREPROCESSING)
+                try:
+                    cleanup = clean_music_region(
+                        image,
+                        self.output_dir / f"cleaned_page_{number:03d}.png",
+                    )
+                except ImagePreprocessingError as exc:
+                    raise ConversionAbortedError(
+                        f"Не удалось выделить нотную область страницы {number}: {exc}"
+                    ) from exc
+                page_input = cleanup.path
+                if cleanup.cleaned:
+                    logger.info(
+                        "За пределами нотной области страницы %s удалены помехи %s; "
+                        "систем: %s",
+                        number,
+                        cleanup.box,
+                        cleanup.system_count,
+                    )
             omr_input = (
-                self._run_preprocessing(image, f"preprocessed_page_{number:03d}.png")
+                self._run_preprocessing(
+                    page_input, f"preprocessed_page_{number:03d}.png"
+                )
                 if self.preprocess_enabled
-                else image
+                else page_input
             )
             musicxml_path = self._run_omr(
                 omr_input,
@@ -270,12 +301,7 @@ class ConversionWorker(QThread):
             raise ConversionAbortedError(str(exc)) from exc
 
         repair_warnings = repair_obvious_omr_errors(score)
-        quality_warnings = [
-            warning for warning in (
-                measure_duration_warning(score),
-                mixed_treble_clef_warning(score),
-            ) if warning
-        ]
+        quality_warnings = review_warnings(score, self.instrument_profile)
         warnings[:0] = [*repair_warnings, *quality_warnings]
 
         self.stage_changed.emit(ConversionStage.MIDI_EXPORT)
@@ -345,12 +371,7 @@ class ConversionWorker(QThread):
 
         warnings = list(getattr(self, "_last_omr_warnings", []))
         repair_warnings = repair_obvious_omr_errors(score)
-        quality_warnings = [
-            warning for warning in (
-                measure_duration_warning(score),
-                mixed_treble_clef_warning(score),
-            ) if warning
-        ]
+        quality_warnings = review_warnings(score, self.instrument_profile)
         warnings[:0] = [*repair_warnings, *quality_warnings]
 
         try:

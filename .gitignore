@@ -4,7 +4,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .idea/
+.DS_Store
 .local-tools/
 tmp/
 build/
 dist/
+output/

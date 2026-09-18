@@ -55,13 +55,20 @@ class OemerEngine(BaseOMREngine):
             `pip install oemer[tf]`). По умолчанию False — используется
             onnxruntime, который проще ставится и не требует отдельной
             сборки под GPU/CUDA.
+        without_deskew: Не запускать встроенное выравнивание oemer. Это нужно,
+            когда изображение уже выровнено предобработкой Sheet2MIDI:
+            повторный deskew способен исказить нотные линейки.
     """
 
     def __init__(
-        self, timeout_seconds: int = 900, use_tensorflow: bool = False
+        self,
+        timeout_seconds: int = 900,
+        use_tensorflow: bool = False,
+        without_deskew: bool = False,
     ) -> None:
         self.timeout_seconds = timeout_seconds
         self.use_tensorflow = use_tensorflow
+        self.without_deskew = without_deskew
         self._cancel_requested = threading.Event()
         self._process_lock = threading.Lock()
         self._process: subprocess.Popen[str] | None = None
@@ -119,13 +126,7 @@ class OemerEngine(BaseOMREngine):
         if executable is None:  # Защита от изменения окружения после проверки.
             raise OMREngineNotAvailableError("Команда 'oemer' больше недоступна.")
 
-        cmd = self._command(executable) + [
-            self._cli_path(image_path),
-            "-o",
-            self._cli_path(output_dir),
-        ]
-        if self.use_tensorflow:
-            cmd.append("--use-tf")
+        cmd = self._recognition_command(executable, image_path, output_dir)
 
         logger.info("Запуск OMR (oemer): %s", " ".join(cmd))
 
@@ -195,6 +196,21 @@ class OemerEngine(BaseOMREngine):
     # ------------------------------------------------------------------ #
     # Вспомогательные методы
     # ------------------------------------------------------------------ #
+
+    def _recognition_command(
+        self, executable: str, image_path: Path, output_dir: Path
+    ) -> list[str]:
+        """Build the CLI command separately so safety flags are testable."""
+        cmd = self._command(executable) + [
+            self._cli_path(image_path),
+            "-o",
+            self._cli_path(output_dir),
+        ]
+        if self.use_tensorflow:
+            cmd.append("--use-tf")
+        if self.without_deskew:
+            cmd.append("-d")
+        return cmd
 
     @staticmethod
     def _executable() -> str | None:
