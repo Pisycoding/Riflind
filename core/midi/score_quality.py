@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from statistics import median
 
 from music21 import clef, meter, note, stream, tempo
 
@@ -165,6 +166,7 @@ def review_warnings(
         warning
         for warning in (
             measure_duration_warning(score),
+            sparse_measure_warning(score),
             mixed_treble_clef_warning(score),
             missing_time_signature_warning(score),
             missing_tempo_warning(score),
@@ -174,6 +176,55 @@ def review_warnings(
         )
         if warning
     ]
+
+
+def sparse_measure_warning(score: stream.Score) -> str | None:
+    """Flag unusually sparse internal measures without changing their notes.
+
+    This is only a review hint. A full-bar rest can be intentional, so the
+    message asks the user to compare it with the source instead of repairing it.
+    First and last measures are excluded because pickups and shortened endings
+    are common. Parts with consistently sparse writing are also ignored.
+    """
+    suspicious: list[tuple[int, int, int, int]] = []
+    for part_number, part in enumerate(score.parts, 1):
+        measures = list(part.getElementsByClass(stream.Measure))
+        internal = measures[1:-1]
+        if len(internal) < 3:
+            continue
+
+        note_counts = [
+            sum(len(event.pitches) for event in measure.recurse().notes)
+            for measure in internal
+        ]
+        active_counts = [count for count in note_counts if count > 0]
+        if len(active_counts) < 2:
+            continue
+
+        typical = int(median(active_counts))
+        if typical < 5:
+            continue
+        sparse_limit = max(1, typical // 5)
+        for measure, count in zip(internal, note_counts):
+            if count <= sparse_limit and measure.number is not None:
+                suspicious.append(
+                    (part_number, int(measure.number), count, typical)
+                )
+
+    if not suspicious:
+        return None
+
+    examples = "; ".join(
+        f"такт {measure_number}, партия {part_number}: {count} при обычных ~{typical}"
+        for part_number, measure_number, count, typical in suspicious[:6]
+    )
+    extra = len(suspicious) - 6
+    if extra > 0:
+        examples += f"; ещё {extra} мест"
+    return (
+        "В активной партии есть необычно малочисленные такты: "
+        f"{examples}. Сверьте их с оригиналом: это может быть намеренная пауза."
+    )
 
 
 def measure_duration_issues(score: stream.Score) -> list[MeasureDurationIssue]:

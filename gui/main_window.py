@@ -694,7 +694,9 @@ class MainWindow(QMainWindow):
             self.status_label.setText(f"Ноты сохранены: {target.name}")
             return
         self.status_label.setText(
-            f"Файл {target.name} открыт: {editor_name}. Сверьте его с оригиналом."
+            f"Файл {target.name} открыт: {editor_name}. Сверьте ноты с оригиналом, "
+            "сохраните правки в MuseScore (Ctrl+S). Чтобы получить MIDI с правками, "
+            "экспортируйте его отдельно в MuseScore."
         )
 
     # ------------------------------------------------------------------ #

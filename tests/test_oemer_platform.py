@@ -46,6 +46,32 @@ class OemerPlatformTests(unittest.TestCase):
 
         self.assertEqual(command[-1], "-d")
 
+    def test_extract_warnings_collapses_repeated_python_warnings(self):
+        engine = OemerEngine()
+        stderr = (
+            "2026-09-24 12:00:00 C:\\a.py:10: UserWarning: noisy input\n"
+            "2026-09-24 12:00:01 C:\\b.py:42: UserWarning: noisy input\n"
+            "2026-09-24 12:00:02 RuntimeWarning: separate issue\n"
+            "ordinary progress output\n"
+        )
+
+        self.assertEqual(
+            engine._extract_warnings(stderr),
+            [
+                "UserWarning: noisy input (повторений: 2)",
+                "RuntimeWarning: separate issue",
+            ],
+        )
+
+    def test_extract_warnings_strips_ansi_and_collapses_duplicates(self):
+        engine = OemerEngine()
+        stderr = "\x1b[33mCUDA warning: CPU fallback\x1b[0m\nCUDA warning: CPU fallback"
+
+        self.assertEqual(
+            engine._extract_warnings(stderr),
+            ["CUDA warning: CPU fallback (повторений: 2)"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

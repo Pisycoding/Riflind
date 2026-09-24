@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,11 @@ from core.omr.base_engine import (
 )
 
 logger = logging.getLogger(__name__)
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_TIMESTAMP_PREFIX = re.compile(
+    r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+"
+)
+_PYTHON_WARNING = re.compile(r"\b([A-Za-z_]*Warning):\s*(.*)")
 
 
 class OemerEngine(BaseOMREngine):
@@ -286,13 +292,25 @@ class OemerEngine(BaseOMREngine):
         return None
 
     def _extract_warnings(self, stderr: str) -> list[str]:
-        """Достаёт строки с предупреждениями из stderr процесса
-        (эвристика — oemer не даёт структурированный вывод).
-        """
+        """Collect warnings and collapse duplicates with varying log prefixes."""
+        counts: dict[str, int] = {}
+        for raw_line in stderr.splitlines():
+            line = _ANSI_ESCAPE.sub("", raw_line).replace("\x00", "").strip()
+            line = _TIMESTAMP_PREFIX.sub("", line).strip()
+            if not line:
+                continue
+
+            python_warning = _PYTHON_WARNING.search(line)
+            if python_warning:
+                line = f"{python_warning.group(1)}: {python_warning.group(2).strip()}"
+            elif not ("warning" in line.lower() or "warn" in line.lower()):
+                continue
+
+            counts[line] = counts.get(line, 0) + 1
+
         return [
-            line.strip()
-            for line in stderr.splitlines()
-            if "warning" in line.lower() or "warn" in line.lower()
+            f"{message} (повторений: {count})" if count > 1 else message
+            for message, count in counts.items()
         ]
 
 

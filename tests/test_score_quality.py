@@ -14,6 +14,7 @@ from core.midi.score_quality import (
     mixed_treble_clef_warning,
     repair_incomplete_internal_measures,
     repair_mixed_treble_octave_clefs,
+    sparse_measure_warning,
 )
 
 
@@ -39,6 +40,40 @@ class ScoreQualityTests(unittest.TestCase):
         first_measure.insert(0, tempo.MetronomeMark(number=96))
         self.assertIsNone(missing_time_signature_warning(score))
         self.assertIsNone(missing_tempo_warning(score))
+
+    def test_unusually_sparse_internal_measure_is_flagged_without_repair(self):
+        score = stream.Score()
+        part = stream.Part()
+        for number in range(1, 7):
+            measure = stream.Measure(number=number)
+            if number == 1:
+                measure.timeSignature = meter.TimeSignature("4/4")
+            if number == 3:
+                measure.append(note.Rest(quarterLength=4))
+            else:
+                for pitch in ("C4", "E4", "G4", "C5", "E5", "G5"):
+                    measure.append(note.Note(pitch, quarterLength=1))
+            part.append(measure)
+        score.append(part)
+
+        warning = sparse_measure_warning(score)
+
+        self.assertIsNotNone(warning)
+        self.assertIn("такт 3", warning)
+        self.assertIn("0 при обычных ~6", warning)
+        self.assertEqual(len(list(part.measure(3).recurse().notes)), 0)
+
+    def test_sparse_warning_ignores_edge_measures_and_sparse_parts(self):
+        score = stream.Score()
+        part = stream.Part()
+        for number in range(1, 7):
+            measure = stream.Measure(number=number)
+            if number not in (1, 6):
+                measure.append(note.Note("C4", quarterLength=1))
+            part.append(measure)
+        score.append(part)
+
+        self.assertIsNone(sparse_measure_warning(score))
 
     def test_cello_range_and_large_leap_are_flagged(self):
         score = self._single_part_score("C3", "D7", "D3")

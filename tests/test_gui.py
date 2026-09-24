@@ -120,6 +120,22 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(self.window.open_musicxml_button.isEnabled())
         self.assertIn("Проверьте такт 4", self.window.review_summary.toPlainText())
 
+    def test_open_review_explains_saving_edits_and_exporting_midi(self):
+        self.window._last_result = ConversionResult(
+            Path("result.mid"), Path("result.musicxml"), []
+        )
+        with (
+            patch.object(
+                self.window, "_save_musicxml", return_value=Path("review.musicxml")
+            ),
+            patch("gui.main_window.open_for_review", return_value="MuseScore"),
+        ):
+            self.window._on_open_musicxml_clicked()
+
+        status = self.window.status_label.text()
+        self.assertIn("Ctrl+S", status)
+        self.assertIn("экспортируйте его отдельно", status)
+
     def test_text_remains_dark_with_system_dark_palette(self):
         original_palette = self.app.palette()
         dark_palette = QPalette(original_palette)
